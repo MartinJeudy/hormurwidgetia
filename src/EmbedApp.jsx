@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import HormurWidget from './HormurWidget'
+import { ACCEPTS } from './conversation'
 
 function EmbedApp() {
   const [bottomOffset, setBottomOffset] = useState(20)
@@ -18,7 +19,7 @@ function EmbedApp() {
 
     // Notifier le parent que l'embed est prêt
     if (window.parent !== window) {
-      window.parent.postMessage({ type: 'HORMUR_WIDGET_READY' }, '*')
+      window.parent.postMessage({ type: 'HORMUR_WIDGET_READY', accepts: ACCEPTS }, '*')
     }
 
     return () => window.removeEventListener('message', handleMessage)

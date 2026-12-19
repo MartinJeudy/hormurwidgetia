@@ -4,6 +4,11 @@ import {
   Calendar, Music, Home, Ticket, Play, Image as ImageIcon, MessageCircle
 } from 'lucide-react';
 import styles from './widgetStyles';
+import Bulles from './Bulles';
+import {
+  ACCEPTS, MAX_SAVED_MESSAGES, composeForAgent, contextRow, interruptedBy,
+  isHormurSite, readConversation, readRequest, titleOf
+} from './conversation';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Réglages
@@ -13,9 +18,9 @@ const CHAT_URL = '/.netlify/functions/chat';
 const CACHE_DURATION = 10 * 60 * 1000;
 const REQUEST_TIMEOUT = 28000;
 // Conversation gardée le temps de la visite : fermer puis rouvrir le widget,
-// ou changer de page, ne fait pas perdre les résultats.
+// ou changer de page, ne fait pas perdre les résultats. Le site, quand il sait
+// la garder lui-même, fait foi : elle survit alors à l'onglet.
 const CONVERSATION_KEY = 'hormur_widget_conversation_v2';
-const MAX_SAVED_MESSAGES = 40;
 // Marge gardée en bas sur téléphone quand le site hôte ne gère pas lui-même
 // la hauteur visible (ancienne intégration).
 const LEGACY_BOTTOM_MARGIN = 80;
@@ -33,7 +38,7 @@ const CHOICES = [
     desc: 'Concert, spectacle ou exposition près de chez vous',
     said: 'Je cherche un événement',
     reply: 'Dans quelle ville, et pour quand ?',
-    placeholder: 'Ex. : Lyon, ce week-end'
+    placeholder: 'Ex. : Lyon, samedi'
   },
   {
     profile: 'hote',
@@ -42,7 +47,7 @@ const CHOICES = [
     desc: 'Pour une soirée chez vous ou dans votre lieu',
     said: 'Je cherche un artiste',
     reply: "Dans quelle ville, et quel type d'artiste cherchez-vous ? (musique, théâtre…)",
-    placeholder: 'Ex. : Nantes, un duo de jazz'
+    placeholder: 'Ex. : Nantes, du jazz'
   },
   {
     profile: 'artiste',
@@ -51,9 +56,17 @@ const CHOICES = [
     desc: 'Pour présenter votre art',
     said: 'Je cherche un lieu',
     reply: 'Dans quelle ville, et quel type de lieu cherchez-vous pour votre art ? (appartement, jardin…)',
-    placeholder: 'Ex. : Bordeaux, un salon ou un jardin'
+    placeholder: 'Ex. : Lille, un jardin'
   }
 ];
+
+// Invitation à créer un compte, sous des résultats, pour qui n'en a pas :
+// selon ce qui vient d'être trouvé. Elle n'empêche jamais de continuer.
+const INVITES = {
+  Artiste: ['Un artiste vous plaît\u00A0?', 'Créez votre compte gratuit pour lui écrire.'],
+  Lieu: ['Un lieu vous plaît\u00A0?', 'Créez votre compte gratuit pour y proposer votre art.'],
+  'Événement': ['Une sortie vous tente\u00A0?', 'Créez votre compte gratuit pour garder vos coups de cœur.']
+};
 
 const TYPE_LABELS = {
   artiste: 'Artiste',
@@ -73,11 +86,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const loadConversation = () => {
   try {
-    const raw = sessionStorage.getItem(CONVERSATION_KEY);
-    if (!raw) return null;
-    const saved = JSON.parse(raw);
-    if (!saved || !Array.isArray(saved.messages) || saved.messages.length === 0) return null;
-    return saved;
+    return readConversation(JSON.parse(sessionStorage.getItem(CONVERSATION_KEY)));
   } catch (e) {
     return null;
   }
@@ -95,18 +104,21 @@ const clearConversation = () => {
   } catch (e) { /* rien à effacer */ }
 };
 
-const getCacheKey = (message, profile) => {
+// Réponses gardées dix minutes, par conversation : l'agent se souvient de ce
+// qui a été dit dans la sienne, la même question ailleurs n'a pas la même
+// réponse.
+const getCacheKey = (message, scope) => {
   const normalized = message.toLowerCase()
     .replace(/[^\w\s]/g, '')
     .split(/\s+/)
     .sort()
     .join('_');
-  return `hormur_cache_${profile}_${normalized}`;
+  return `hormur_cache_${scope}_${normalized}`;
 };
 
-const getCachedResponse = (message, profile) => {
+const getCachedResponse = (message, scope) => {
   try {
-    const cacheKey = getCacheKey(message, profile);
+    const cacheKey = getCacheKey(message, scope);
     const cached = localStorage.getItem(cacheKey);
     if (!cached) return null;
     const { data, timestamp } = JSON.parse(cached);
@@ -120,9 +132,9 @@ const getCachedResponse = (message, profile) => {
   }
 };
 
-const setCachedResponse = (message, profile, data) => {
+const setCachedResponse = (message, scope, data) => {
   try {
-    localStorage.setItem(getCacheKey(message, profile), JSON.stringify({ data, timestamp: Date.now() }));
+    localStorage.setItem(getCacheKey(message, scope), JSON.stringify({ data, timestamp: Date.now() }));
     const allKeys = Object.keys(localStorage).filter((k) => k.startsWith('hormur_cache_'));
     if (allKeys.length > 50) {
       allKeys.slice(0, allKeys.length - 50).forEach((k) => localStorage.removeItem(k));
@@ -176,6 +188,22 @@ const isCoarsePointer = () => {
   } catch (e) {
     return false;
   }
+};
+
+// Vrai sur les plus petits téléphones : le champ y demande un texte court,
+// pour qu'aucun exemple ne soit coupé à côté du micro et de l'envoi.
+const useTinyScreen = () => {
+  const [tiny, setTiny] = useState(false);
+  useEffect(() => {
+    if (!window.matchMedia) return undefined;
+    const query = window.matchMedia('(max-width: 359px)');
+    const update = () => setTiny(query.matches);
+    update();
+    if (!query.addEventListener) return undefined;
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  return tiny;
 };
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -270,14 +298,36 @@ const CalendlyButton = ({ profile }) => {
   );
 };
 
+const AccountInvite = ({ results, onAccount }) => {
+  const [title, why] = INVITES[TYPE_LABELS[String(results[0].type || '').toLowerCase()]] || INVITES.Artiste;
+
+  return (
+    <section className="hw-invite" aria-label={title}>
+      <h4 className="hw-invite-title">{title}</h4>
+      <p className="hw-invite-text">{why} Votre recherche reprend juste après, là où vous en étiez.</p>
+      <div className="hw-invite-actions">
+        <button type="button" className="hw-primary" onClick={() => onAccount('signup')}>Créer mon compte</button>
+        <button type="button" className="hw-text-btn" onClick={() => onAccount('login')}>J’ai déjà un compte</button>
+      </div>
+    </section>
+  );
+};
+
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Widget
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+// Début d'une conversation : les repères de la page, s'il y en a, puis l'accueil.
+const opening = (page) => [
+  ...(page && page.chips.length ? [{ type: 'context', chips: page.chips }] : []),
+  { type: 'bot', content: WELCOME, welcome: true }
+];
 
 const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
   const [initial] = useState(loadConversation);
   const [hostManaged] = useState(() => isEmbed && readHostManaged());
   const [recordingSupported] = useState(canRecordAudio);
+  const isTiny = useTinyScreen();
 
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState(() => (initial ? initial.messages : []));
@@ -288,6 +338,16 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
   const [loadingStep, setLoadingStep] = useState(0);
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
+  // Demande de la page d'où vient la personne (voir readRequest) ; null quand
+  // le widget est ouvert depuis le menu.
+  const [page, setPage] = useState(null);
+  // « guest » ou « member » ; null tant que le site ne l'a pas dit.
+  const [account, setAccount] = useState(null);
+  // Retour après l'inscription : la conversation reprend.
+  const [resumed, setResumed] = useState(false);
+  // Message arrivé de la page pendant une recherche : il part juste après.
+  const [queued, setQueued] = useState(null);
+  const [greeted, setGreeted] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [viewport, setViewport] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 0,
@@ -302,15 +362,33 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
   const audioContextRef = useRef(null);
   const analyserRef = useRef(null);
   const animationFrameRef = useRef(null);
+  // Date du dernier échange.
+  const updatedAtRef = useRef(initial ? initial.updatedAt : 0);
+  // Origine du site, une fois reconnu ; s'il a déjà ouvert le widget ; et s'il
+  // garde lui-même la conversation.
+  const hostRef = useRef(null);
+  const openedRef = useRef(false);
+  const hostKeepsRef = useRef(false);
+  const lastRequestRef = useRef(null);
+  // Page à rattacher au prochain message : ses repères, sa ville.
+  const attachedRef = useRef(null);
 
   const activeChoice = CHOICES.find((choice) => choice.profile === userProfile);
   const hasConversation = messages.some((message) => message.type === 'user');
+  const lastMessage = messages[messages.length - 1];
   const busy = isLoading || isTranscribing;
   const canSend = inputValue.trim().length > 0 && !busy;
 
   // ───── Conversation ─────
 
-  const pushMessages = (...added) => setMessages((prev) => [...prev, ...added]);
+  const pushMessages = (...added) => {
+    updatedAtRef.current = Date.now();
+    setMessages((prev) => [...prev, ...added]);
+  };
+
+  const tellHost = (message) => {
+    if (hostRef.current) window.parent.postMessage(message, hostRef.current);
+  };
 
   const botReply = (data) => ({
     type: 'bot',
@@ -321,31 +399,35 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
 
   const botError = (content) => ({ type: 'bot', content, results: [], showCalendly: true });
 
-  const requestChat = async (body, signal) => {
-    const response = await fetch(CHAT_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        userProfile: userProfile || 'indefini',
-        sessionId: sessionId || null,
-        timestamp: new Date().toISOString(),
-        ...body
-      }),
-      signal
-    });
-    return response;
-  };
+  const requestChat = (body, signal) => fetch(CHAT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      userProfile: userProfile || 'indefini',
+      sessionId: sessionId || null,
+      timestamp: new Date().toISOString(),
+      ...body
+    }),
+    signal
+  });
 
-  const handleSendMessage = async () => {
-    const userMessage = inputValue.trim();
-    if (!userMessage || busy) return;
+  // `now` : la conversation en cours. Donnée quand le site vient de la
+  // transmettre, avant que l'état du composant ne la connaisse.
+  const send = async (content, now = { messages, userProfile, sessionId }) => {
+    const profile = now.userProfile || 'indefini';
+    const attached = attachedRef.current;
+    attachedRef.current = null;
+    const row = attached && contextRow(now.messages, attached.chips);
+    const context = attached ? attached.context : '';
+    const asked = composeForAgent(content, { context, messages: now.messages, updatedAt: updatedAtRef.current });
 
-    setInputValue('');
-    pushMessages({ type: 'user', content: userMessage });
+    pushMessages(...(row ? [row] : []), { type: 'user', content, context });
     setIsLoading(true);
+    setResumed(false);
 
     try {
-      const cached = getCachedResponse(userMessage, userProfile || 'indefini');
+      const scope = `${now.sessionId}_${profile}`;
+      const cached = now.sessionId ? getCachedResponse(asked, scope) : null;
       if (cached) {
         pushMessages(botReply(cached));
         return;
@@ -355,7 +437,12 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
       const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
       let response;
       try {
-        response = await requestChat({ message: userMessage, audioData: null }, controller.signal);
+        response = await requestChat({
+          message: asked,
+          audioData: null,
+          userProfile: profile,
+          sessionId: now.sessionId || null
+        }, controller.signal);
       } finally {
         clearTimeout(timeoutId);
       }
@@ -363,10 +450,10 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
       if (!response.ok) throw new Error('HTTP ' + response.status);
 
       const data = await response.json();
-      if (data.sessionId && !sessionId) setSessionId(data.sessionId);
+      if (data.sessionId && !now.sessionId) setSessionId(data.sessionId);
 
-      if (data.results && data.results.length > 0) {
-        setCachedResponse(userMessage, userProfile || 'indefini', {
+      if (now.sessionId && data.results && data.results.length > 0) {
+        setCachedResponse(asked, scope, {
           message: data.message,
           results: data.results,
           showCalendly: data.showCalendly
@@ -383,10 +470,84 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
     }
   };
 
+  const handleSendMessage = () => {
+    const userMessage = inputValue.trim();
+    if (!userMessage || busy) return;
+    setInputValue('');
+    send(userMessage);
+  };
+
+  // Ouverture demandée par le site. Les champs qui suivent ne viennent que
+  // d'un site Hormur récent ; sans eux, rien ne change.
+  const receiveOpen = (event) => {
+    setIsOpen(true);
+    if (!isHormurSite(event.origin)) return;
+    hostRef.current = event.origin;
+    if (event.data.account) setAccount(event.data.account);
+
+    // Le message arrive plusieurs fois : la conversation n'est reprise qu'à
+    // la première, une demande n'est suivie qu'une fois.
+    const first = !openedRef.current;
+    openedRef.current = true;
+    let now = { messages, userProfile, sessionId };
+    if (first && event.data.conversation !== undefined) {
+      hostKeepsRef.current = true;
+      clearConversation();
+      const kept = readConversation(event.data.conversation);
+      now = kept || { messages: [], userProfile: null, sessionId: null };
+      updatedAtRef.current = kept ? kept.updatedAt : 0;
+      setMessages(now.messages);
+      setUserProfile(now.userProfile);
+      setSessionId(now.sessionId);
+    }
+
+    const received = readRequest(event.data.request);
+    const request = received && received.id !== lastRequestRef.current ? received : null;
+    if (request) lastRequestRef.current = request.id;
+
+    // Fermée avant sa réponse, la recherche repart, sauf si la personne vient
+    // d'écrire autre chose.
+    const interrupted = first ? interruptedBy(now.messages) : null;
+    if (interrupted && !(request && request.query)) {
+      if (request && !request.resume) setPage(request);
+      attachedRef.current = { chips: [], context: interrupted.context };
+      setMessages(interrupted.messages);
+      send(interrupted.content, { ...now, messages: interrupted.messages });
+      return;
+    }
+
+    if (!request) return;
+    const ongoing = now.messages.some((message) => message.type === 'user');
+    if (request.resume) {
+      setResumed(ongoing);
+      return;
+    }
+    setPage(request);
+    // Une conversation en cours garde son fil : la page ne s'y invite
+    // qu'avec une nouvelle phrase.
+    if (ongoing && !request.query) return;
+
+    attachedRef.current = request;
+    now = {
+      ...now,
+      messages: ongoing ? now.messages : opening(request),
+      userProfile: request.profile || now.userProfile
+    };
+    setMessages(now.messages);
+    setUserProfile(now.userProfile);
+    if (!request.query) return;
+    if (busy) setQueued(request.query);
+    else send(request.query, now);
+  };
+
+  // La commande du site est toujours lue par la dernière version affichée.
+  const receiveOpenRef = useRef(receiveOpen);
+  receiveOpenRef.current = receiveOpen;
+
   const handleChoice = (choice) => {
     setUserProfile(choice.profile);
     pushMessages(
-      { type: 'user', content: choice.said },
+      { type: 'user', content: choice.said, choice: true },
       { type: 'bot', content: choice.reply }
     );
     if (!isCoarsePointer() && inputRef.current) inputRef.current.focus();
@@ -394,11 +555,14 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
 
   const handleReset = () => {
     if (isRecording) cancelRecording();
-    clearConversation();
+    if (hostKeepsRef.current) tellHost({ type: 'HORMUR_WIDGET_CONVERSATION', conversation: null });
+    else clearConversation();
+    attachedRef.current = page;
     setMessages([]);
-    setUserProfile(null);
+    setUserProfile(page ? page.profile : null);
     setSessionId(null);
     setInputValue('');
+    setResumed(false);
   };
 
   const handleKeyDown = (e) => {
@@ -477,8 +641,9 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
     setAudioLevel(0);
   };
 
-  // Fin de l'enregistrement. sendAfter=false : le texte reconnu est posé dans
-  // le champ pour relecture. sendAfter=true : il est envoyé directement.
+  // Fin de l'enregistrement : la voix est d'abord mise en texte, sans
+  // interroger l'agent. sendAfter=false : ce texte est posé dans le champ pour
+  // relecture. sendAfter=true : il part comme un message écrit.
   const finishRecording = (sendAfter) => {
     const recorder = mediaRecorderRef.current;
     if (!recorder || !isRecording) return;
@@ -505,7 +670,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
           message: '',
           audioData,
           audioMime: mimeType,
-          transcribeOnly: !sendAfter
+          transcribeOnly: true
         });
         const data = await response.json();
         const text = (data.transcribedText || '').trim();
@@ -524,8 +689,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
           return;
         }
 
-        if (data.sessionId && !sessionId) setSessionId(data.sessionId);
-        pushMessages({ type: 'user', content: text, isVocal: true }, botReply(data));
+        setQueued(text);
       } catch (error) {
         pushMessages(botError("L'enregistrement n'a pas pu être envoyé. Pouvez-vous réessayer, ou écrire votre message ?"));
       } finally {
@@ -544,20 +708,30 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
 
   // Message d'accueil
   useEffect(() => {
-    if (isOpen && messages.length === 0) {
-      setMessages([{ type: 'bot', content: WELCOME, showProfileButtons: true }]);
-    }
-  }, [isOpen, messages.length]);
+    if (isOpen && messages.length === 0) setMessages(opening(page));
+  }, [isOpen, messages.length, page]);
 
-  // Mémoire de la conversation pendant la visite
+  // Mémoire de la conversation : chez le site qui la garde, sinon dans l'onglet
   useEffect(() => {
     if (!hasConversation) return;
-    saveConversation({
+    const conversation = {
+      title: titleOf(messages),
       messages: messages.slice(-MAX_SAVED_MESSAGES),
       userProfile,
-      sessionId
-    });
+      sessionId,
+      updatedAt: updatedAtRef.current
+    };
+    if (hostKeepsRef.current) tellHost({ type: 'HORMUR_WIDGET_CONVERSATION', conversation });
+    else saveConversation(conversation);
   }, [messages, userProfile, sessionId, hasConversation]);
+
+  // Message en attente : la voix mise en texte, ou une demande de la page
+  // arrivée pendant une recherche
+  useEffect(() => {
+    if (!queued || busy) return;
+    setQueued(null);
+    send(queued);
+  }, [queued, busy]);
 
   // Défilement : une réponse se lit depuis son début (sa phrase puis ses
   // résultats) ; pour le reste, le dernier message reste visible.
@@ -572,6 +746,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
 
   // Texte d'attente qui évolue pendant une recherche longue
   useEffect(() => {
+    if (isLoading) setGreeted(true);
     if (!isLoading) {
       setLoadingStep(0);
       // Le champ, désactivé pendant la recherche, reprend la main au clavier
@@ -589,7 +764,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
   // Notifier le parent (iframe) de l'état ouvert/fermé
   useEffect(() => {
     if (isEmbed && window.parent !== window) {
-      window.parent.postMessage({ type: 'HORMUR_WIDGET_STATE', isOpen }, '*');
+      window.parent.postMessage({ type: 'HORMUR_WIDGET_STATE', isOpen, accepts: ACCEPTS }, '*');
     }
   }, [isOpen, isEmbed]);
 
@@ -598,7 +773,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
     if (!isEmbed) return undefined;
     const handleParentCommand = (event) => {
       if (!event.data || !event.data.type) return;
-      if (event.data.type === 'HORMUR_WIDGET_OPEN') setIsOpen(true);
+      if (event.data.type === 'HORMUR_WIDGET_OPEN') receiveOpenRef.current(event);
       if (event.data.type === 'HORMUR_WIDGET_CLOSE') setIsOpen(false);
     };
     window.addEventListener('message', handleParentCommand);
@@ -677,11 +852,10 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
   }
 
   // L'exemple guide la première demande ; ensuite le champ redevient neutre.
-  const typedMessages = messages.filter((m) => m.type === 'user').length - (activeChoice ? 1 : 0);
-  let placeholder = 'Décrivez ce que vous cherchez';
+  let placeholder = isTiny ? 'Votre recherche' : 'Décrivez votre recherche';
   if (isLoading) placeholder = 'Recherche en cours';
-  else if (typedMessages > 0) placeholder = 'Précisez votre recherche';
-  else if (activeChoice) placeholder = activeChoice.placeholder;
+  else if (messages.some((m) => m.type === 'user' && !m.choice)) placeholder = isTiny ? 'Une précision ?' : 'Précisez votre recherche';
+  else if (hasConversation && activeChoice) placeholder = activeChoice.placeholder;
 
   const loadingText = ['', 'Recherche en cours', 'Encore quelques secondes'][loadingStep];
 
@@ -709,16 +883,10 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
 
           <div className={panelClass} style={panelStyle} role="dialog" aria-label="Recherche IA Hormur">
             <header className="hw-header">
-              <div className="hw-logo">
-                <img
-                  src="/icone logo hormur.svg"
-                  alt=""
-                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                />
-              </div>
+              <Bulles id="titre" className={isLoading ? 'hb-cherche' : (greeted ? '' : 'hb-entre')} />
               <div className="hw-titles">
                 <h3 className="hw-title">Recherche IA</h3>
-                <p className="hw-subtitle">Artistes, lieux et événements</p>
+                <p className="hw-subtitle">{resumed ? 'Votre recherche reprend ici' : 'Artistes, lieux et événements'}</p>
               </div>
               {hasConversation && (
                 <button
@@ -743,7 +911,11 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
             </header>
 
             <div className="hw-thread" role="log" aria-live="polite">
-              {messages.map((message, idx) => (message.type === 'bot' ? (
+              {messages.map((message, idx) => (message.type === 'context' ? (
+                <ul key={idx} className="hw-row hw-context" aria-label="Votre recherche sur le site">
+                  {message.chips.map((chip) => <li key={chip}>{chip}</li>)}
+                </ul>
+              ) : message.type === 'bot' ? (
                 <div
                   key={idx}
                   className="hw-row hw-row--bot"
@@ -753,7 +925,17 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
                     <MessageContent content={message.content} />
                   </div>
 
-                  {message.showProfileButtons && !userProfile && (
+                  {message.welcome && !hasConversation && page && page.suggestions.length > 0 && (
+                    <div className="hw-suggestions">
+                      {page.suggestions.map((suggestion) => (
+                        <button key={suggestion} type="button" className="hw-suggestion" onClick={() => send(suggestion)}>
+                          «&nbsp;{suggestion}&nbsp;»
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {message.welcome && !hasConversation && !page && (
                     <div className="hw-choices">
                       {CHOICES.map((choice) => (
                         <button
@@ -798,6 +980,13 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
                     {loadingText && <span className="hw-typing-text">{loadingText}</span>}
                   </div>
                 </div>
+              )}
+
+              {account === 'guest' && !isLoading && lastMessage && lastMessage.results && lastMessage.results.length > 0 && (
+                <AccountInvite
+                  results={lastMessage.results}
+                  onAccount={(action) => tellHost({ type: 'HORMUR_WIDGET_ACCOUNT', action })}
+                />
               )}
 
               <div ref={threadEndRef} />
