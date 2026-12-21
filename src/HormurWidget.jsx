@@ -25,7 +25,7 @@ const CONVERSATION_KEY = 'hormur_widget_conversation_v2';
 // la hauteur visible (ancienne intégration).
 const LEGACY_BOTTOM_MARGIN = 80;
 
-const WELCOME = 'Bonjour ! Que cherchez-vous sur Hormur ?';
+const WELCOME = 'Bonjour\u00A0! Que cherchez-\u2060vous sur\u00A0Hormur\u00A0?';
 
 // Les trois recherches possibles. La clef « profile » est celle attendue par
 // l'agent : qui cherche un artiste est un hôte, qui cherche un lieu est un
@@ -37,7 +37,7 @@ const CHOICES = [
     label: 'Un événement',
     desc: 'Concert, spectacle ou exposition près de chez vous',
     said: 'Je cherche un événement',
-    reply: 'Dans quelle ville, et pour quand ?',
+    reply: 'Dans quelle ville, et pour quand\u00A0?',
     placeholder: 'Ex. : Lyon, samedi'
   },
   {
@@ -46,7 +46,7 @@ const CHOICES = [
     label: 'Un artiste',
     desc: 'Pour une soirée chez vous ou dans votre lieu',
     said: 'Je cherche un artiste',
-    reply: "Dans quelle ville, et quel type d'artiste cherchez-vous ? (musique, théâtre…)",
+    reply: "Dans quelle ville, et quel type d'artiste cherchez-\u2060vous\u00A0? (musique,\u00A0théâtre…)",
     placeholder: 'Ex. : Nantes, du jazz'
   },
   {
@@ -55,7 +55,7 @@ const CHOICES = [
     label: 'Un lieu',
     desc: 'Pour présenter votre art',
     said: 'Je cherche un lieu',
-    reply: 'Dans quelle ville, et quel type de lieu cherchez-vous pour votre art ? (appartement, jardin…)',
+    reply: 'Dans quelle ville, et quel type de lieu cherchez-\u2060vous pour votre art\u00A0? (appartement,\u00A0jardin…)',
     placeholder: 'Ex. : Lille, un jardin'
   }
 ];
@@ -463,8 +463,8 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
       pushMessages(botReply(data));
     } catch (error) {
       pushMessages(botError(error.name === 'AbortError'
-        ? 'La recherche a pris trop de temps. Pouvez-vous réessayer avec une demande plus courte ?'
-        : "La recherche n'a pas abouti. Pouvez-vous réessayer ?"));
+        ? 'La recherche a pris trop de temps. Pouvez-\u2060vous réessayer avec une demande plus courte\u00A0?'
+        : "La recherche n'a pas abouti. Pouvez-\u2060vous réessayer\u00A0?"));
     } finally {
       setIsLoading(false);
     }
@@ -678,7 +678,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
         if (!text) {
           pushMessages({
             type: 'bot',
-            content: data.message || "Je n'ai pas compris l'enregistrement. Pouvez-vous réessayer, ou écrire votre message ?"
+            content: data.message || "Je n'ai pas compris l'enregistrement. Pouvez-\u2060vous réessayer, ou écrire votre message\u00A0?"
           });
           return;
         }
@@ -691,7 +691,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
 
         setQueued(text);
       } catch (error) {
-        pushMessages(botError("L'enregistrement n'a pas pu être envoyé. Pouvez-vous réessayer, ou écrire votre message ?"));
+        pushMessages(botError("L'enregistrement n'a pas pu être envoyé. Pouvez-\u2060vous réessayer, ou écrire votre message\u00A0?"));
       } finally {
         setIsTranscribing(false);
       }
@@ -854,7 +854,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
   // L'exemple guide la première demande ; ensuite le champ redevient neutre.
   let placeholder = isTiny ? 'Votre recherche' : 'Décrivez votre recherche';
   if (isLoading) placeholder = 'Recherche en cours';
-  else if (messages.some((m) => m.type === 'user' && !m.choice)) placeholder = isTiny ? 'Une précision ?' : 'Précisez votre recherche';
+  else if (messages.some((m) => m.type === 'user' && !m.choice)) placeholder = isTiny ? 'Une précision\u00A0?' : 'Précisez votre recherche';
   else if (hasConversation && activeChoice) placeholder = activeChoice.placeholder;
 
   const loadingText = ['', 'Recherche en cours', 'Encore quelques secondes'][loadingStep];
