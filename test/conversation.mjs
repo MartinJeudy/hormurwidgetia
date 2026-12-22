@@ -68,6 +68,37 @@ same('interrompue : non, elle a sa réponse', C.interruptedBy(past), null);
 same('interrompue : un choix de départ n’en est pas une', C.interruptedBy([user('Je cherche un artiste', true)]), null);
 same('interrompue : rien', C.interruptedBy([]), null);
 
+// 8. Sans compte : une recherche offerte, la suivante à découvrir avec un compte.
+const DAY = 24 * HOUR;
+const card = { type: 'artiste', title: 'Duo', url: 'https://hormur.com/projet/1' };
+const answer = bot('Voici', [card]);
+const guest = (messages = [], given = []) => ({ account: 'guest', messages, given });
+const lockedAfter = (reply, how) => C.settle(reply, how).locked === true;
+same('limite : une seule réponse offerte', C.FREE_ANSWERS, 1);
+same('limite : première réponse offerte', lockedAfter(answer, guest([bot('Bonjour'), user('a')])), false);
+same('limite : la deuxième attend un compte', lockedAfter(answer, guest([user('a'), answer])), true);
+same('limite : elle garde ses fiches et son texte', C.settle(answer, guest([user('a'), answer])), { ...answer, locked: true });
+same('limite : comptée même après « Nouvelle recherche »', lockedAfter(answer, guest([], [1])), true);
+same('limite : une question de l’agent ne compte pas', lockedAfter(answer, guest([user('a'), bot('Dans quelle ville ?')])), false);
+same('limite : une réponse sans fiche n’est jamais retenue', lockedAfter(bot('Oui, c’est gratuit'), guest([user('a'), answer], [1])), false);
+same('limite : un échange proposé avec l’équipe passe', lockedAfter({ ...answer, showCalendly: true }, guest([user('a'), answer], [1])), false);
+same('limite : une panne n’est jamais retenue', lockedAfter({ ...bot('Réessayez'), showCalendly: true }, guest([user('a'), answer], [1])), false);
+same('limite : une réponse retenue ne compte pas deux fois', lockedAfter(answer, guest([user('a'), { ...answer, locked: true }])), false);
+same('limite : avec un compte, aucune', lockedAfter(answer, { account: 'member', messages: [answer, answer], given: [1, 2] }), false);
+same('limite : si le site ne dit rien, aucune', lockedAfter(answer, { account: null, messages: [answer, answer], given: [1, 2] }), false);
+same('limite : la réponse d’origine n’est pas modifiée', (C.settle(answer, guest([answer])), answer.locked), undefined);
+same('offerte : à compter', C.isGiven(answer, 'guest'), true);
+same('offerte : pas celle qui est retenue', C.isGiven({ ...answer, locked: true }, 'guest'), false);
+same('offerte : pas une réponse sans fiche', C.isGiven(bot('Oui'), 'guest'), false);
+same('offerte : pas avec un compte', C.isGiven(answer, 'member'), false);
+same('dates : gardées 30 jours', C.readGiven([100 * DAY], 129 * DAY), [100 * DAY]);
+same('dates : oubliées ensuite', C.readGiven([100 * DAY], 130 * DAY), []);
+same('dates : horloge reculée, oubliée', C.readGiven([200 * DAY], 100 * DAY), []);
+same('dates : illisibles', [C.readGiven(null), C.readGiven('x'), C.readGiven([null, 'a', {}], 5)], [[], [], []]);
+same('dates : pas plus que nécessaire', C.readGiven([1, 2, 3], 10).length, C.FREE_ANSWERS);
+same('conversation : la réponse retenue le reste', C.readConversation({ messages: [user('a'), { ...answer, locked: true }] }).messages[1].locked, true);
+same('conversation : les autres ne le sont pas', C.readConversation({ messages: [user('a'), answer, { ...answer, locked: 'oui' }] }).messages.map((m) => m.locked), [undefined, false, false]);
+
 if (errors.length) {
   console.error(`Conversation : ${errors.length} écart(s) sur ${count}\n- ` + errors.join('\n- '));
   process.exit(1);

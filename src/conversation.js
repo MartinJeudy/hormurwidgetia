@@ -55,7 +55,8 @@ const readMessage = (message) => {
     type: 'bot',
     content,
     results: (Array.isArray(message.results) ? message.results : []).slice(0, 10).filter(Boolean).map(readResult),
-    showCalendly: message.showCalendly === true
+    showCalendly: message.showCalendly === true,
+    locked: message.locked === true
   };
 };
 
@@ -117,6 +118,39 @@ const lastChips = (messages) => {
 export const contextRow = (messages, chips) => (
   chips.length && chips.join('|') !== lastChips(messages).join('|') ? { type: 'context', chips } : null
 );
+
+// ───── Sans compte : une recherche offerte ─────
+
+// Réponses avec des fiches offertes sans compte, sur 30 jours. Une réponse
+// sans fiche (« Dans quelle ville ? », une question sur Hormur) ne compte pas.
+export const FREE_ANSWERS = 1;
+const FREE_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
+
+const hasCards = (message) => message.type === 'bot' && Array.isArray(message.results) && message.results.length > 0;
+
+/** Dates des réponses offertes, relues et vérifiées : seules comptent celles des 30 derniers jours. */
+export const readGiven = (saved, now = Date.now()) => (Array.isArray(saved) ? saved : [])
+  .filter((date) => Number.isFinite(date) && date <= now && now - date < FREE_PERIOD_MS)
+  .slice(-FREE_ANSWERS);
+
+/**
+ * Ce que la réponse devient pour qui n'a pas de compte : offerte, ou à
+ * découvrir avec un compte une fois les réponses offertes reçues.
+ *
+ * `messages` : le fil avant la question. Il compte autant que `given`, que le
+ * navigateur peut refuser de garder. Jamais retenue : une réponse sans fiche,
+ * ou qui propose un échange avec l'équipe (demande d'une entreprise, par
+ * exemple). « guest » est dit par le site ; sans lui, aucune limite.
+ */
+export const settle = (reply, { account, messages, given }) => {
+  if (account !== 'guest' || !hasCards(reply)) return reply;
+  const received = messages.filter((message) => hasCards(message) && !message.locked).length;
+  const spent = Math.max(received, given.length) >= FREE_ANSWERS;
+  return spent && !reply.showCalendly ? { ...reply, locked: true } : reply;
+};
+
+/** Une réponse offerte vient-elle d'être reçue ? (à compter) */
+export const isGiven = (reply, account) => account === 'guest' && hasCards(reply) && !reply.locked;
 
 /**
  * Le message tel qu'il part vers l'agent : ce que la personne a écrit, la

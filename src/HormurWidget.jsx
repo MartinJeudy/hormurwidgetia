@@ -6,8 +6,8 @@ import {
 import styles from './widgetStyles';
 import Bulles from './Bulles';
 import {
-  ACCEPTS, MAX_SAVED_MESSAGES, composeForAgent, contextRow, interruptedBy,
-  isHormurSite, readConversation, readRequest, titleOf
+  ACCEPTS, MAX_SAVED_MESSAGES, composeForAgent, contextRow, interruptedBy, isGiven,
+  isHormurSite, readConversation, readGiven, readRequest, settle, titleOf
 } from './conversation';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -21,6 +21,8 @@ const REQUEST_TIMEOUT = 28000;
 // ou changer de page, ne fait pas perdre les résultats. Le site, quand il sait
 // la garder lui-même, fait foi : elle survit alors à l'onglet.
 const CONVERSATION_KEY = 'hormur_widget_conversation_v2';
+// Dates des réponses offertes sans compte (voir settle).
+const GIVEN_KEY = 'hormur_widget_offertes_v1';
 // Marge gardée en bas sur téléphone quand le site hôte ne gère pas lui-même
 // la hauteur visible (ancienne intégration).
 const LEGACY_BOTTOM_MARGIN = 80;
@@ -68,6 +70,23 @@ const INVITES = {
   'Événement': ['Une sortie vous tente\u00A0?', 'Créez votre compte gratuit pour garder vos coups de cœur.']
 };
 
+// Réponse à découvrir avec un compte : ce qui vient d'être trouvé, au
+// singulier puis au pluriel.
+const FOUND = {
+  Artiste: [
+    ['Un artiste trouvé pour\u00A0vous', 'Créez votre compte gratuit pour le découvrir et lui écrire.'],
+    ['artistes trouvés pour\u00A0vous', 'Créez votre compte gratuit pour les découvrir et leur écrire.']
+  ],
+  Lieu: [
+    ['Un lieu trouvé pour\u00A0vous', 'Créez votre compte gratuit pour le découvrir et y proposer votre art.'],
+    ['lieux trouvés pour\u00A0vous', 'Créez votre compte gratuit pour les découvrir et y proposer votre art.']
+  ],
+  'Événement': [
+    ['Un événement trouvé pour\u00A0vous', 'Créez votre compte gratuit pour le découvrir.'],
+    ['événements trouvés pour\u00A0vous', 'Créez votre compte gratuit pour les découvrir.']
+  ]
+};
+
 const TYPE_LABELS = {
   artiste: 'Artiste',
   artist: 'Artiste',
@@ -102,6 +121,25 @@ const clearConversation = () => {
   try {
     sessionStorage.removeItem(CONVERSATION_KEY);
   } catch (e) { /* rien à effacer */ }
+};
+
+// Réponses offertes sans compte : gardées par le navigateur, ou le temps de la
+// page s'il refuse.
+let givenHere = [];
+
+const loadGiven = () => {
+  try {
+    return readGiven(JSON.parse(localStorage.getItem(GIVEN_KEY)));
+  } catch (e) {
+    return givenHere;
+  }
+};
+
+const countGiven = () => {
+  givenHere = readGiven([...loadGiven(), Date.now()]);
+  try {
+    localStorage.setItem(GIVEN_KEY, JSON.stringify(givenHere));
+  } catch (e) { /* stockage indisponible : comptées le temps de la page */ }
 };
 
 // Réponses gardées dix minutes, par conversation : l'agent se souvient de ce
@@ -241,22 +279,29 @@ const MessageContent = ({ content }) => {
   );
 };
 
-const ResultCard = ({ result }) => {
-  const [imageFailed, setImageFailed] = useState(false);
+const typeOf = (result) => TYPE_LABELS[String(result.type || '').toLowerCase()];
+
+// Image d'une fiche, ou celle de sa vidéo ; un dessin quand il n'y en a pas.
+const ResultImage = ({ result, size = 26 }) => {
+  const [failed, setFailed] = useState(false);
   const youtubeId = extractYouTubeId(result.video_url);
   const image = result.image_url || (youtubeId ? `https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg` : null);
-  const typeLabel = TYPE_LABELS[String(result.type || '').toLowerCase()];
+
+  return image && !failed
+    ? <img src={image} alt="" loading="lazy" onError={() => setFailed(true)} />
+    : <ImageIcon size={size} aria-hidden="true" />;
+};
+
+const ResultCard = ({ result }) => {
+  const youtubeId = extractYouTubeId(result.video_url);
+  const typeLabel = typeOf(result);
   const meta = [result.city, result.date].filter(Boolean).join(' · ');
   const title = result.title || 'Sans titre';
 
   const inner = (
     <>
       <div className="hw-card-media">
-        {image && !imageFailed ? (
-          <img src={image} alt="" loading="lazy" onError={() => setImageFailed(true)} />
-        ) : (
-          <ImageIcon size={26} aria-hidden="true" />
-        )}
+        <ResultImage result={result} />
         {youtubeId && <span className="hw-card-play" aria-hidden="true"><Play size={12} fill="currentColor" /></span>}
       </div>
       <div className="hw-card-body">
@@ -298,20 +343,41 @@ const CalendlyButton = ({ profile }) => {
   );
 };
 
-const AccountInvite = ({ results, onAccount }) => {
-  const [title, why] = INVITES[TYPE_LABELS[String(results[0].type || '').toLowerCase()]] || INVITES.Artiste;
+// Titre et raison de l'invitation, selon ce qui a été trouvé.
+const inviteText = (results, locked) => {
+  const type = INVITES[typeOf(results[0])] ? typeOf(results[0]) : 'Artiste';
+  if (!locked) return INVITES[type];
+  if (results.length === 1) return FOUND[type][0];
+  const [found, why] = FOUND[type][1];
+  return [`${results.length}\u00A0${found}`, why];
+};
+
+// Sous des fiches, elle accompagne. `locked` : elle tient lieu de réponse, avec
+// les images de ce qui a été trouvé. Sans `onAccount`, elle reste dans le fil
+// sans ses boutons : une plus récente les porte.
+const AccountInvite = React.forwardRef(({ results, locked = false, onAccount }, ref) => {
+  const [title, why] = inviteText(results, locked);
 
   return (
-    <section className="hw-invite" aria-label={title}>
+    <section ref={ref} className="hw-invite" aria-label={title} tabIndex={locked ? -1 : undefined}>
+      {locked && (
+        <div className="hw-found" aria-hidden="true">
+          {results.slice(0, 5).map((result, i) => <span key={i}><ResultImage result={result} size={22} /></span>)}
+        </div>
+      )}
       <h4 className="hw-invite-title">{title}</h4>
-      <p className="hw-invite-text">{why} Votre recherche reprend juste après, là où vous en étiez.</p>
-      <div className="hw-invite-actions">
-        <button type="button" className="hw-primary" onClick={() => onAccount('signup')}>Créer mon compte</button>
-        <button type="button" className="hw-text-btn" onClick={() => onAccount('login')}>J’ai déjà un compte</button>
-      </div>
+      {onAccount && (
+        <>
+          <p className="hw-invite-text">{why} Votre recherche reprend juste après, là où vous en étiez.</p>
+          <div className="hw-invite-actions">
+            <button type="button" className="hw-primary" onClick={() => onAccount('signup')}>Créer mon compte</button>
+            <button type="button" className="hw-text-btn" onClick={() => onAccount('login')}>J’ai déjà un compte</button>
+          </div>
+        </>
+      )}
     </section>
   );
-};
+});
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Widget
@@ -356,6 +422,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
 
   const threadEndRef = useRef(null);
   const lastBotRef = useRef(null);
+  const inviteRef = useRef(null);
   const inputRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
@@ -372,11 +439,16 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
   const lastRequestRef = useRef(null);
   // Page à rattacher au prochain message : ses repères, sa ville.
   const attachedRef = useRef(null);
+  // Même valeur que `account`, lue au retour d'une recherche : le site peut
+  // l'avoir dite entre-temps.
+  const accountRef = useRef(null);
 
   const activeChoice = CHOICES.find((choice) => choice.profile === userProfile);
   const hasConversation = messages.some((message) => message.type === 'user');
   const lastMessage = messages[messages.length - 1];
   const busy = isLoading || isTranscribing;
+  // La dernière réponse attend un compte : l'invitation prend la place du champ.
+  const held = account === 'guest' && !isLoading && !!lastMessage && lastMessage.locked === true;
   const canSend = inputValue.trim().length > 0 && !busy;
 
   // ───── Conversation ─────
@@ -398,6 +470,17 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
   });
 
   const botError = (content) => ({ type: 'bot', content, results: [], showCalendly: true });
+
+  // La réponse de l'agent rejoint le fil : offerte, ou à découvrir avec un
+  // compte. `before` : le fil avant la question.
+  const receive = (data, before) => {
+    const reply = settle(botReply(data), { account: accountRef.current, messages: before, given: loadGiven() });
+    if (isGiven(reply, accountRef.current)) countGiven();
+    if (reply.locked) tellHost({ type: 'HORMUR_WIDGET_LIMIT' });
+    pushMessages(reply);
+  };
+
+  const askAccount = (action) => tellHost({ type: 'HORMUR_WIDGET_ACCOUNT', action, limit: held });
 
   const requestChat = (body, signal) => fetch(CHAT_URL, {
     method: 'POST',
@@ -429,7 +512,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
       const scope = `${now.sessionId}_${profile}`;
       const cached = now.sessionId ? getCachedResponse(asked, scope) : null;
       if (cached) {
-        pushMessages(botReply(cached));
+        receive(cached, now.messages);
         return;
       }
 
@@ -460,7 +543,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
         });
       }
 
-      pushMessages(botReply(data));
+      receive(data, now.messages);
     } catch (error) {
       pushMessages(botError(error.name === 'AbortError'
         ? 'La recherche a pris trop de temps. Pouvez-\u2060vous réessayer avec une demande plus courte\u00A0?'
@@ -483,7 +566,10 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
     setIsOpen(true);
     if (!isHormurSite(event.origin)) return;
     hostRef.current = event.origin;
-    if (event.data.account) setAccount(event.data.account);
+    if (event.data.account) {
+      accountRef.current = event.data.account;
+      setAccount(event.data.account);
+    }
 
     // Le message arrive plusieurs fois : la conversation n'est reprise qu'à
     // la première, une demande n'est suivie qu'une fois.
@@ -744,6 +830,11 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
     }
   }, [messages, isLoading, isOpen]);
 
+  // Le champ s'efface devant l'invitation : elle reprend la main au clavier.
+  useEffect(() => {
+    if (held && isOpen && inviteRef.current) inviteRef.current.focus({ preventScroll: true });
+  }, [held, isOpen]);
+
   // Texte d'attente qui évolue pendant une recherche longue
   useEffect(() => {
     if (isLoading) setGreeted(true);
@@ -915,6 +1006,15 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
                 <ul key={idx} className="hw-row hw-context" aria-label="Votre recherche sur le site">
                   {message.chips.map((chip) => <li key={chip}>{chip}</li>)}
                 </ul>
+              ) : message.locked && account === 'guest' ? (
+                <div key={idx} className="hw-row hw-row--bot" ref={idx === messages.length - 1 ? lastBotRef : null}>
+                  <AccountInvite
+                    ref={idx === messages.length - 1 ? inviteRef : null}
+                    locked
+                    results={message.results}
+                    onAccount={idx === messages.length - 1 ? askAccount : null}
+                  />
+                </div>
               ) : message.type === 'bot' ? (
                 <div
                   key={idx}
@@ -982,17 +1082,14 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
                 </div>
               )}
 
-              {account === 'guest' && !isLoading && lastMessage && lastMessage.results && lastMessage.results.length > 0 && (
-                <AccountInvite
-                  results={lastMessage.results}
-                  onAccount={(action) => tellHost({ type: 'HORMUR_WIDGET_ACCOUNT', action })}
-                />
+              {account === 'guest' && !held && !isLoading && lastMessage && lastMessage.results && lastMessage.results.length > 0 && (
+                <AccountInvite results={lastMessage.results} onAccount={askAccount} />
               )}
 
               <div ref={threadEndRef} />
             </div>
 
-            <div className="hw-composer">
+            {!held && <div className="hw-composer">
               {isRecording ? (
                 <div className="hw-recording">
                   <button
@@ -1067,7 +1164,7 @@ const HormurWidget = ({ isEmbed = false, bottomOffset = 20 }) => {
                 </div>
               )}
               <p className="hw-notice">Réponses générées par une IA. Les fiches font foi.</p>
-            </div>
+            </div>}
           </div>
         </>
       )}

@@ -305,6 +305,22 @@ a.hw-card:hover .hw-card-arrow { color: var(--hw-ink); }
 
 /* ───── Créer un compte ───── */
 .hw-invite { margin: 4px 0 12px; padding: 16px; border-radius: 20px; background: var(--hw-soft); }
+.hw-invite:focus { outline: none; }
+.hw-row--bot > .hw-invite { width: 100%; }
+/* Ce qui a été trouvé : une image par fiche, sans les noms. */
+.hw-found { display: flex; gap: 6px; margin-bottom: 14px; }
+.hw-found > span {
+  position: relative;
+  flex: 1 1 0;
+  max-width: 120px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #FFFFFF;
+  color: #9A9AA8;
+}
+.hw-found > span::before { content: ''; display: block; padding-top: 100%; }
+.hw-found img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
+.hw-found svg { position: absolute; top: calc(50% - 11px); left: calc(50% - 11px); }
 .hw-invite-title { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.3; }
 .hw-invite-text { margin: 4px 0 12px; font-size: 14px; line-height: 1.45; color: var(--hw-muted); text-wrap: pretty; }
 .hw-invite-actions { display: flex; flex-wrap: wrap; gap: 4px 6px; }
